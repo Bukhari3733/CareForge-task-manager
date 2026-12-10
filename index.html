@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CareForge Task Manager</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#f1f5f9;margin:0;padding:16px;color:#0f172a}
+.wrap{max-width:560px;margin:0 auto}
+h1{font-size:22px;color:#0f766e;margin:8px 0 16px}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:14px;box-shadow:0 1px 4px rgba(0,0,0,.1)}
+input,select,textarea{width:100%;padding:10px;margin:6px 0;border:1px solid #cbd5e1;border-radius:8px;font-size:15px}
+button{padding:10px 14px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-size:14px;cursor:pointer;margin:4px 4px 0 0}
+button.gray{background:#64748b}
+button.red{background:#dc2626}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.task h3{margin:0 0 4px;font-size:16px}
+.task.done h3{text-decoration:line-through;color:#94a3b8}
+.meta{font-size:12px;color:#475569}
+#msg{font-size:14px;margin-top:8px}
+.err{color:#dc2626}.ok{color:#15803d}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CareForge Task Manager</h1>
+
+  <div id="auth" class="card">
+    <h3>Log in or create an account</h3>
+    <input id="email" type="email" placeholder="Email">
+    <input id="password" type="password" placeholder="Password (min 6 characters)">
+    <button id="loginBtn">Log in</button>
+    <button id="signupBtn" class="gray">Sign up</button>
+    <div id="msg"></div>
+  </div>
+
+  <div id="app" hidden>
+    <div class="card row">
+      <span id="who" class="meta"></span>
+      <button id="logoutBtn" class="gray">Log out</button>
+    </div>
+
+    <form id="taskForm" class="card">
+      <h3>Add a task</h3>
+      <input id="title" placeholder="Task title" required>
+      <textarea id="desc" rows="2" placeholder="Description (optional)"></textarea>
+      <select id="priority">
+        <option value="low">Low priority</option>
+        <option value="medium" selected>Medium priority</option>
+        <option value="high">High priority</option>
+      </select>
+      <input id="due" type="date">
+      <button type="submit">Add task</button>
+    </form>
+
+    <div class="card">
+      <select id="filter">
+        <option value="all">Show all tasks</option>
+        <option value="pending">Pending only</option>
+        <option value="done">Completed only</option>
+      </select>
+    </div>
+
+    <div id="list"></div>
+  </div>
+</div>
+
+<script>
+const SUPABASE_URL = "https://ipeyjvyynsrhlxyhlvxs.supabase.co";
+const SUPABASE_KEY = "sb_publishable_SLCF-OlUHTtVnmN8jfCTuA_UVJHSD__";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const $ = id => document.getElementById(id);
+let tasks = [];
+
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+  ));
+}
+
+function say(text, isError){
+  const m = $("msg");
+  m.textContent = text;
+  m.className = isError ? "err" : "ok";
+}
+
+function showApp(user){
+  $("auth").hidden = true;
+  $("app").hidden = false;
+  $("who").textContent = "Signed in as " + user.email;
+  loadTasks();
+}
+
+function showAuth(){
+  $("auth").hidden = false;
+  $("app").hidden = true;
+  tasks = [];
+}
+
+async function signUp(){
+  const email = $("email").value.trim();
+  const password = $("password").value;
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) return say(error.message, true);
+  if (data.session) { showApp(data.user); }
+  else { say("Account created. Check your email to confirm, then log in.", false); }
+}
+
+async function logIn(){
+  const email = $("email").value.trim();
+  const password = $("password").value;
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) return say(error.message, true);
+  showApp(data.user);
+}
+
+async function logOut(){
+  await sb.auth.signOut();
+  showAuth();
+}
+
+async function loadTasks(){
+  const { data, error } = await sb.from("tasks").select("*").order("created_at", { ascending: false });
+  if (error) { alert("Could not load tasks: " + error.message); return; }
+  tasks = data;
+  render();
+}
+
+function render(){
+  const f = $("filter").value;
+  const shown = tasks.filter(t => f === "all" || t.status === f);
+  if (!shown.length){
+    $("list").innerHTML = '<div class="card meta">No tasks to show.</div>';
+    return;
+  }
+  $("list").innerHTML = shown.map(t => `
+    <div class="card task ${t.status === "done" ? "done" : ""}">
+      <h3>${esc(t.title)}</h3>
+      <div>${esc(t.description)}</div>
+      <div class="meta">Priority: ${esc(t.priority)} | Due: ${esc(t.due_date || "none")} | Status: ${esc(t.status)}</div>
+      <button data-act="toggle" data-id="${esc(t.id)}">${t.status === "done" ? "Mark pending" : "Mark done"}</button>
+      <button data-act="edit" data-id="${esc(t.id)}" class="gray">Edit</button>
+      <button data-act="delete" data-id="${esc(t.id)}" class="red">Delete</button>
+    </div>`).join("");
+}
+
+async function addTask(e){
+  e.preventDefault();
+  const row = {
+    title: $("title").value.trim(),
+    description: $("desc").value.trim() || null,
+    priority: $("priority").value,
+    due_date: $("due").value || null
+  };
+  const { error } = await sb.from("tasks").insert(row);
+  if (error) return alert("Could not add task: " + error.message);
+  $("taskForm").reset();
+  loadTasks();
+}
+
+async function onListClick(e){
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const t = tasks.find(x => x.id === id);
+  if (!t) return;
+
+  if (btn.dataset.act === "toggle"){
+    const status = t.status === "done" ? "pending" : "done";
+    const { error } = await sb.from("tasks").update({ status }).eq("id", id);
+    if (error) return alert(error.message);
+  }
+  if (btn.dataset.act === "edit"){
+    const title = prompt("Edit title:", t.title);
+    if (title === null || !title.trim()) return;
+    const description = prompt("Edit description:", t.description || "");
+    const { error } = await sb.from("tasks")
+      .update({ title: title.trim(), description: description || null }).eq("id", id);
+    if (error) return alert(error.message);
+  }
+  if (btn.dataset.act === "delete"){
+    if (!confirm("Delete this task?")) return;
+    const { error } = await sb.from("tasks").delete().eq("id", id);
+    if (error) return alert(error.message);
+  }
+  loadTasks();
+}
+
+$("signupBtn").addEventListener("click", signUp);
+$("loginBtn").addEventListener("click", logIn);
+$("logoutBtn").addEventListener("click", logOut);
+$("taskForm").addEventListener("submit", addTask);
+$("list").addEventListener("click", onListClick);
+$("filter").addEventListener("change", render);
+
+sb.auth.getSession().then(({ data }) => {
+  if (data.session) showApp(data.session.user);
+});
+</script>
+</body>
+</html>
